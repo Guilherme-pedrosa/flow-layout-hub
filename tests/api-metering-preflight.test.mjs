@@ -34,6 +34,7 @@ test("preflight waits for the real registration RPC and preserves status, body a
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Sink"), "ready");
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Env"), "url_and_key");
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "200");
+  assert.match(response.headers.get("X-WeDo-Api-Metering-Register-Ms"), /^\d+$/);
   assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
 });
 
@@ -62,17 +63,52 @@ test("RPC failures expose a fixed status class and never expose credentials or e
   }
 });
 
-test("timeouts and transport errors are fixed labels and preserve the original response", async () => {
-  for (const timeout of [false, true]) {
-    const response = await apiMeteringPreflight(baseResponse(), context, { readEnv, fetchImpl: async (_input, init) => {
-      if (timeout) await new Promise(resolve => init.signal.addEventListener("abort", resolve, { once: true }));
-      throw new Error(fakeKey);
-    } });
-    assert.equal(response.status, 202);
-    assert.equal(response.headers.get("X-WeDo-Api-Metering-Sink"), "failed");
-    assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), timeout ? "timeout" : "network_error");
-    assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
-  }
+test("a real RPC acknowledgement slower than 750ms can complete before the Flow 5s deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0, signal, replied = false;
+  const pending = apiMeteringPreflight(baseResponse(), context, { readEnv, fetchImpl: async (_input, init) => {
+    calls++; signal = init.signal;
+    await new Promise((resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new Error("test aborted")), { once: true });
+      setTimeout(resolve, 1500);
+    });
+    return Response.json(null);
+  } }).then(response => { replied = true; return response; });
+  t.mock.timers.tick(1499); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1); assert.equal(signal.aborted, false); assert.equal(replied, false);
+  t.mock.timers.tick(1);
+  const response = await pending;
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Sink"), "ready");
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "200");
+});
+
+test("each of the two RPC attempts has a 5s bound before a fixed timeout result", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0, replied = false;
+  const pending = apiMeteringPreflight(baseResponse(), context, { readEnv, fetchImpl: async (_input, init) => {
+    attempts++;
+    await new Promise(resolve => init.signal.addEventListener("abort", resolve, { once: true }));
+    throw new Error(fakeKey);
+  } }).then(response => { replied = true; return response; });
+  t.mock.timers.tick(4999); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 1); assert.equal(replied, false);
+  t.mock.timers.tick(1); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 2); assert.equal(replied, false);
+  t.mock.timers.tick(4999); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(replied, false);
+  t.mock.timers.tick(1);
+  const response = await pending;
+  assert.equal(response.status, 202);
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Sink"), "failed");
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "timeout");
+  assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
+});
+
+test("transport errors remain fixed labels without leaking thrown errors", async () => {
+  const response = await apiMeteringPreflight(baseResponse(), context, { readEnv, fetchImpl: async () => { throw new Error(fakeKey); } });
+  assert.equal(response.status, 202);
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "network_error");
+  assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
 });
 
 test("the actual OPTIONS entrypoint waits for RPC and never creates a business client or calls a provider", async () => {

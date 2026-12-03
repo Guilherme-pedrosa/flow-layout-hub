@@ -34,7 +34,8 @@ export function createApiMeteringSink(baseFetch: ApiFetch, readEnv = readApiMete
     // Idempotent event IDs make a retry safe if the response was lost after COMMIT.
     for (let attempt = 0; attempt < 2; attempt++) {
       const abort = new AbortController();
-      const timeout = setTimeout(() => abort.abort(), 750);
+      // Flow's legacy Data API needs a wider acknowledgement window. Other projects keep their own timeout.
+      const timeout = setTimeout(() => abort.abort(), 5000);
       try {
         const response = await baseFetch(`${endpoint}/rest/v1/rpc/${name}`, {
           method: "POST", headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`,
