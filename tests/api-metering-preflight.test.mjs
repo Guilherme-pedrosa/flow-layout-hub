@@ -35,6 +35,7 @@ test("preflight waits for the real registration RPC and preserves status, body a
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Env"), "url_and_key");
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "200");
   assert.match(response.headers.get("X-WeDo-Api-Metering-Register-Ms"), /^\d+$/);
+  assert.equal(response.headers.get("X-WeDo-Api-Metering-Db"), "missing");
   assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
 });
 
@@ -111,7 +112,37 @@ test("transport errors remain fixed labels without leaking thrown errors", async
   assert.ok(!JSON.stringify([...response.headers]).includes(fakeKey));
 });
 
-test("the actual OPTIONS entrypoint waits for RPC and never creates a business client or calls a provider", async () => {
+test("backend and key diagnostics expose only enums, and runtime logs only the hostname", async t => {
+  const logs = [];
+  t.mock.method(console, "info", (...args) => logs.push(args));
+  const jwt = claims => "test-header." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".test-signature";
+  const cases = [
+    [jwt({ role: "service_role", sub: "private-subject-never-exposed" }), "service_role"],
+    ["sb_secret_synthetic-not-real", "secret_key"],
+    [jwt({ role: "anon", sub: "private-subject-never-exposed" }), "other"],
+    ["unreadable-synthetic-credential", "unreadable"],
+  ];
+  for (const [key, expectedClass] of cases) {
+    const response = await apiMeteringPreflight(baseResponse(), context, {
+      expectedSupabaseHost: "metering-db.test",
+      readEnv: name => ({ SUPABASE_URL: "https://user:synthetic-password@metering-db.test/private-path?token=private-query", SUPABASE_SERVICE_ROLE_KEY: key, SUPABASE_DB_URL: "postgresql://test-role:synthetic-db-password@private-database.test/postgres" })[name],
+      fetchImpl: async () => Response.json(null),
+    });
+    assert.equal(response.headers.get("X-WeDo-Api-Metering-Backend"), "matches_project");
+    assert.equal(response.headers.get("X-WeDo-Api-Metering-Key-Class"), expectedClass);
+    assert.equal(response.headers.get("X-WeDo-Api-Metering-Db"), "present");
+    const exposed = JSON.stringify([...response.headers]) + JSON.stringify(logs);
+    for (const sensitive of [key, "private-subject-never-exposed", "synthetic-password", "private-path", "private-query", "test-signature", "synthetic-db-password", "private-database.test", "postgresql://"])
+      assert.ok(!exposed.includes(sensitive));
+    const metadata = JSON.parse(logs.at(-1)[1]);
+    assert.equal(metadata.backendHost, "metering-db.test");
+  }
+  const other = await apiMeteringPreflight(baseResponse(), context, { expectedSupabaseHost: "another-project.test", readEnv, fetchImpl: async () => Response.json(null) });
+  assert.equal(other.headers.get("X-WeDo-Api-Metering-Backend"), "other_host");
+});
+
+test("the actual OPTIONS entrypoint waits for RPC and never creates a business client or calls a provider", async t => {
+  t.mock.method(console, "info", () => {});
   const originalFetch = globalThis.fetch, originalDeno = globalThis.Deno;
   let handler, finishRpc, replied = false;
   const hooks = registerHooks({ resolve(specifier, ctx, nextResolve) {
