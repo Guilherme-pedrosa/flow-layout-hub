@@ -1,7 +1,8 @@
 import { createApiMeteringSink, readApiMeteringEnv } from "./api-metering.ts";
 import type { ApiFetch, ApiMeteringContext } from "./api-metering-core.ts";
+import type { MeteringRpc } from "./api-metering-postgres.ts";
 
-const diagnosticHeaders = ["X-WeDo-Api-Metering-Sink", "X-WeDo-Api-Metering-Env", "X-WeDo-Api-Metering-Rpc", "X-WeDo-Api-Metering-Register-Ms", "X-WeDo-Api-Metering-Db"];
+const diagnosticHeaders = ["X-WeDo-Api-Metering-Sink", "X-WeDo-Api-Metering-Env", "X-WeDo-Api-Metering-Rpc", "X-WeDo-Api-Metering-Register-Ms", "X-WeDo-Api-Metering-Db", "X-WeDo-Api-Metering-Transport"];
 
 function statusLabel(status: number): string {
   if ([200, 201, 204, 400, 401, 403, 404, 405, 408, 409, 422, 429].includes(status)) return String(status);
@@ -25,7 +26,7 @@ function keyClass(value: string): "service_role" | "secret_key" | "other" | "unr
 export async function apiMeteringPreflight(
   response: Response,
   context: ApiMeteringContext,
-  options: { fetchImpl?: ApiFetch; readEnv?: (name: string) => string | undefined; expectedSupabaseHost?: string } = {},
+  options: { fetchImpl?: ApiFetch; readEnv?: (name: string) => string | undefined; expectedSupabaseHost?: string; postgresRpc?: MeteringRpc } = {},
 ): Promise<Response> {
   const readEnv = options.readEnv ?? readApiMeteringEnv;
   const baseFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -36,8 +37,8 @@ export async function apiMeteringPreflight(
   let dbPresent = false;
   try { dbPresent = Boolean(readEnv("SUPABASE_DB_URL")); } catch { /* presence only, never retain or expose its value */ }
   const environment = !urlPresent ? "missing_url" : !keyPresent ? "missing_key" : "url_and_key";
-  let sinkState = "failed", rpcState = "not_called", registrationMs = 0;
-  if (urlPresent && keyPresent) {
+  let sinkState = "failed", rpcState = "not_called", registrationMs = 0, transport = "none";
+  if (dbPresent || urlPresent && keyPresent) {
     const diagnosticFetch: ApiFetch = async (input, init) => {
       try {
         const result = await baseFetch(input, init);
@@ -50,7 +51,7 @@ export async function apiMeteringPreflight(
     };
     const registrationStarted = Date.now();
     try {
-      await createApiMeteringSink(diagnosticFetch, readEnv).register!(context);
+      await createApiMeteringSink(diagnosticFetch, readEnv, { postgresRpc: options.postgresRpc, onRpc: state => { transport = state.transport; if (state.status) rpcState = state.status; } }).register!(context);
       sinkState = "ready";
     } catch { /* Never expose thrown errors, keys, URLs, or RPC response contents. */ }
     finally { registrationMs = Math.max(0, Date.now() - registrationStarted); }
@@ -61,6 +62,7 @@ export async function apiMeteringPreflight(
   headers.set(diagnosticHeaders[2], rpcState);
   headers.set(diagnosticHeaders[3], String(registrationMs));
   headers.set(diagnosticHeaders[4], dbPresent ? "present" : "missing");
+  headers.set(diagnosticHeaders[5], transport);
   const extraHeaders: string[] = [];
   if (options.expectedSupabaseHost) {
     let backendHost: string | null = null;

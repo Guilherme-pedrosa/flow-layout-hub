@@ -65,7 +65,7 @@ function normalizeEmail(value: string | null | undefined): string | null {
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
-    // Metering lifecycle probe 20261203: finish the real sink registration before preflight returns.
+    // Flow private Postgres transport 20261203: await the existing RPC before preflight returns.
     return await apiMeteringPreflight(
       new Response(null, { headers: corsHeaders }),
       {

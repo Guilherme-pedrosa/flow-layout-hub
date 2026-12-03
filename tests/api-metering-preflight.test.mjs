@@ -127,6 +127,7 @@ test("backend and key diagnostics expose only enums, and runtime logs only the h
       expectedSupabaseHost: "metering-db.test",
       readEnv: name => ({ SUPABASE_URL: "https://user:synthetic-password@metering-db.test/private-path?token=private-query", SUPABASE_SERVICE_ROLE_KEY: key, SUPABASE_DB_URL: "postgresql://test-role:synthetic-db-password@private-database.test/postgres" })[name],
       fetchImpl: async () => Response.json(null),
+      postgresRpc: async () => {},
     });
     assert.equal(response.headers.get("X-WeDo-Api-Metering-Backend"), "matches_project");
     assert.equal(response.headers.get("X-WeDo-Api-Metering-Key-Class"), expectedClass);

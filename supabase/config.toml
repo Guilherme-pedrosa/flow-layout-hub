@@ -1,5 +1,8 @@
 project_id = "qxxhwzxxneciskhemqmi"
 
+[functions.api-metering-read]
+verify_jwt = false
+
 [functions.sync-auvo-erp-field]
 verify_jwt = false
 

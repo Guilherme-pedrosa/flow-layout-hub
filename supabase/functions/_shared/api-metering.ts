@@ -7,6 +7,7 @@ import {
   type ApiMeteringSink,
   type MeteredFetch,
 } from "./api-metering-core.ts";
+import { createPostgresMeteringRpc, type MeteringRpc } from "./api-metering-postgres.ts";
 
 export { API_METERING_VERSION } from "./api-metering-core.ts";
 
@@ -22,10 +23,30 @@ export function readApiMeteringEnv(name: string): string | undefined {
 }
 
 /** No SDK/global fetch recursion: RPC writes use the captured original transport. */
-export function createApiMeteringSink(baseFetch: ApiFetch, readEnv = readApiMeteringEnv): ApiMeteringSink {
+export function createApiMeteringSink(baseFetch: ApiFetch, readEnv = readApiMeteringEnv, options: { postgresRpc?: MeteringRpc; onRpc?: (state: { transport: "postgres" | "rest"; status?: string }) => void } = {}): ApiMeteringSink {
   let circuitUntil = 0;
+  const postgresRpc = options.postgresRpc ?? createPostgresMeteringRpc(readEnv);
+  const observe = (state: { transport: "postgres" | "rest"; status?: string }) => { try { options.onRpc?.(state); } catch { /* diagnostics never affect business */ } };
   const rpc = async (name: string, payload: unknown) => {
     if (Date.now() < circuitUntil) throw new Error("api_metering_circuit_open");
+    // Confirmed Flow contingency: its own Data API is unreachable, but this
+    // existing server-only binding reaches the same database. Keep the same
+    // RPCs, IDs, retries, permissions and failure accounting.
+    if (readEnv("SUPABASE_DB_URL")) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await postgresRpc(name, payload);
+          observe({ transport: "postgres", status: "db_ready" });
+          return;
+        } catch (error) {
+          const code = String((error as { code?: unknown })?.code ?? "");
+          observe({ transport: "postgres", status: ["57014", "CONNECT_TIMEOUT", "CONNECTION_TIMEOUT"].includes(code) ? "db_timeout" : "db_failed" });
+          if (attempt === 1) { circuitUntil = Date.now() + 30_000; throw new Error("api_metering_write_failed"); }
+        }
+      }
+      return;
+    }
+    observe({ transport: "rest" });
     // Nitro/Cloudflare can attach existing secret bindings only after module
     // evaluation. Resolve at each write rather than freezing a missing key.
     const endpoint = readEnv("SUPABASE_URL")?.replace(/\/$/, "");
