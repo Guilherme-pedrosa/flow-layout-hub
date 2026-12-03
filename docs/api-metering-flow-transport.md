@@ -5,10 +5,15 @@ mesmo com host e chave corretos. A instância possui `SUPABASE_DB_URL`. Somente 
 Flow usa essa credencial interna já existente para acessar o mesmo banco.
 Não há nova chave, DDL ou mudança nas rotinas de migração do GestãoClick.
 
-O driver é `npm:postgres@3.4.8`, fixado, com uma conexão por instância,
-`prepare:false`, conexão limitada a 5 segundos e SQL limitado a 5 segundos.
-O adaptador mantém IDs idempotentes, duas tentativas, circuit breaker e histórico
-de falhas. Os valores das credenciais nunca são registrados.
+O driver `npm:postgres@3.4.8` entra no bundle por import estatico no grafo Deno,
+antes do bootstrap. O modulo testavel recebe o connector e nunca usa import
+no caminho de uma chamada. Ha uma conexao por instancia, `prepare:false`,
+limite de conexao de 5 segundos e `statement_timeout` de 5 segundos.
+Cada tentativa possui ainda deadline TOTAL de 5 segundos, incluindo checkout,
+conexao e SQL. Uma operacao vencida nao inicia instrucoes seguintes nem
+confirma sucesso. O leitor usa o mesmo deadline; o writer preserva IDs
+idempotentes, duas tentativas, circuit breaker e historico de falhas.
+As credenciais nunca sao registradas.
 
 As gravações chamam exclusivamente `api_metering_record`, `api_metering_register`
 e `api_metering_report_failure`, que continuam `SECURITY INVOKER`. Cada transação

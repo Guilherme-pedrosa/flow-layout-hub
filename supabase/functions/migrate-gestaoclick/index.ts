@@ -65,7 +65,7 @@ function normalizeEmail(value: string | null | undefined): string | null {
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
-    // Flow private Postgres transport 20261203: await the existing RPC before preflight returns.
+    // Flow static Postgres driver 20261203: bound connection and SQL acknowledgement before preflight.
     return await apiMeteringPreflight(
       new Response(null, { headers: corsHeaders }),
       {

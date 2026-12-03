@@ -40,7 +40,7 @@ export function createApiMeteringSink(baseFetch: ApiFetch, readEnv = readApiMete
           return;
         } catch (error) {
           const code = String((error as { code?: unknown })?.code ?? "");
-          observe({ transport: "postgres", status: ["57014", "CONNECT_TIMEOUT", "CONNECTION_TIMEOUT"].includes(code) ? "db_timeout" : "db_failed" });
+          observe({ transport: "postgres", status: ["57014", "CONNECT_TIMEOUT", "CONNECTION_TIMEOUT", "METERING_DB_TIMEOUT"].includes(code) ? "db_timeout" : "db_failed" });
           if (attempt === 1) { circuitUntil = Date.now() + 30_000; throw new Error("api_metering_write_failed"); }
         }
       }

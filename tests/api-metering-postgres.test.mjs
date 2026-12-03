@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createPostgresMeteringRpc, createPostgresMeteringSnapshot } from "../supabase/functions/_shared/api-metering-postgres.ts";
 import { createApiMeteringSink } from "../supabase/functions/_shared/api-metering.ts";
 import { createApiMeteringReaderHandler } from "../supabase/functions/_shared/api-metering-reader.ts";
@@ -109,4 +110,49 @@ test("Postgres preflight waits for the actual database acknowledgement and repor
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Sink"), "ready");
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Transport"), "postgres");
   assert.equal(response.headers.get("X-WeDo-Api-Metering-Rpc"), "db_ready");
+});
+
+
+test("five-second writer deadline includes connector checkout and never starts SQL after expiry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let releaseConnection, began = 0, settled = false;
+  const rpc = createPostgresMeteringRpc(readEnv, () => new Promise(resolve => { releaseConnection = resolve; }));
+  const pending = rpc("api_metering_register", { p_project_id: projectId, p_function_name: context.functionName, p_release_version: context.releaseVersion });
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  const rejected = assert.rejects(pending, error => error.code === "METERING_DB_TIMEOUT");
+  t.mock.timers.tick(4999); await Promise.resolve(); assert.equal(settled, false);
+  t.mock.timers.tick(1); await rejected;
+  releaseConnection({ begin: async () => { began++; assert.fail("Expired operation must not begin SQL"); } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(began, 0);
+});
+
+test("reader deadline includes an unacknowledged SQL query and returns a fixed unavailable response", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let releaseQuery, enteredQuery;
+  const entered = new Promise(resolve => { enteredQuery = resolve; });
+  const read = createPostgresMeteringSnapshot(readEnv, async () => ({ begin: async callback => callback({ unsafe: async query => {
+    if (query.includes("dashboard_snapshot")) { enteredQuery(); return new Promise(resolve => { releaseQuery = resolve; }); }
+    return [];
+  } }) }));
+  const handler = createApiMeteringReaderHandler({ readEnv, snapshot: read });
+  let replied = false;
+  const pending = handler(new Request("https://reader.test", { method: "POST", headers: { "Content-Type": "application/json", "x-wedo-metering-token": "a".repeat(40) }, body: "{}" })).then(response => { replied = true; return response; });
+  await entered; t.mock.timers.tick(4999); await Promise.resolve(); assert.equal(replied, false);
+  t.mock.timers.tick(1); const response = await pending;
+  assert.equal(response.status, 503); assert.deepEqual(await response.json(), { error: "snapshot_unavailable" });
+  releaseQuery([{ snapshot }]); await new Promise(resolve => setImmediate(resolve));
+});
+
+test("published entrypoint graph includes the pinned static driver before metering starts", async () => {
+  const read = name => readFile(new URL("../supabase/functions/" + name, import.meta.url), "utf8");
+  const [driver, bootstrap, reader, writer, pure] = await Promise.all([
+    read("_shared/api-metering-postgres-driver.ts"), read("migrate-gestaoclick/api-metering-bootstrap.ts"),
+    read("api-metering-read/index.ts"), read("migrate-gestaoclick/index.ts"), read("_shared/api-metering-postgres.ts"),
+  ]);
+  assert.match(driver, /import postgres from "npm:postgres@3\.4\.8"/);
+  assert.match(bootstrap, /^import "\.\.\/_shared\/api-metering-postgres-driver\.ts";/);
+  assert.match(reader, /^import "\.\.\/_shared\/api-metering-postgres-driver\.ts";/);
+  assert.match(writer, /^import ['"]\.\/api-metering-bootstrap\.ts['"]/);
+  assert.doesNotMatch(pure + driver, /import\s*\(/);
 });

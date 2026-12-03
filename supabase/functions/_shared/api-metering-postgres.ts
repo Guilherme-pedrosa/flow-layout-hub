@@ -4,19 +4,35 @@ export type MeteringTransaction = { unsafe(query: string, parameters?: unknown[]
 export type MeteringDatabase = { begin<T>(callback: (transaction: MeteringTransaction) => Promise<T>): Promise<T> };
 export type MeteringDatabaseConnect = (databaseUrl: string) => Promise<MeteringDatabase>;
 export type MeteringRpc = (name: string, payload: unknown) => Promise<void>;
+let driverConnect: MeteringDatabaseConnect | undefined;
 const connections = new Map<string, Promise<MeteringDatabase>>();
 
+/** The Deno-only static driver module installs this before either entrypoint starts. */
+export function configureApiMeteringDatabaseConnector(connector: MeteringDatabaseConnect): void {
+  if (driverConnect && driverConnect !== connector) throw new Error("api_metering_driver_already_configured");
+  driverConnect = connector;
+}
+
 async function connect(databaseUrl: string): Promise<MeteringDatabase> {
+  if (!driverConnect) throw new Error("api_metering_driver_not_configured");
   let existing = connections.get(databaseUrl);
   if (!existing) {
-    existing = (async () => {
-      const { default: postgres } = await import("npm:postgres@3.4.8");
-      return postgres(databaseUrl, { max: 1, prepare: false, connect_timeout: 5, idle_timeout: 20, max_lifetime: 60, onnotice() {}, connection: { application_name: "wedo-api-metering", statement_timeout: "5000" } });
-    })();
+    existing = driverConnect(databaseUrl);
     connections.set(databaseUrl, existing);
     existing.catch(() => { if (connections.get(databaseUrl) === existing) connections.delete(databaseUrl); });
   }
   return existing;
+}
+
+/** Covers driver checkout, connection and SQL, including work before statement_timeout applies. */
+async function withinDeadline<T>(operation: (assertActive: () => void) => Promise<T>): Promise<T> {
+  let expired = false;
+  const timeoutError = () => Object.assign(new Error("api_metering_database_timeout"), { code: "METERING_DB_TIMEOUT" });
+  const assertActive = () => { if (expired) throw timeoutError(); };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { expired = true; reject(timeoutError()); }, 5000); });
+  try { return await Promise.race([operation(assertActive), timeout]); }
+  finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
 /** Fixed RPC names and bound parameters only. No caller can provide SQL or a database destination. */
@@ -33,11 +49,18 @@ export function createPostgresMeteringRpc(readEnv: (name: string) => string | un
     } else throw new Error("api_metering_rpc_not_allowed");
     const databaseUrl = readEnv("SUPABASE_DB_URL");
     if (!databaseUrl) throw new Error("api_metering_database_missing");
-    const database = await connectDatabase(databaseUrl);
-    await database.begin(async transaction => {
-      await transaction.unsafe("SET LOCAL ROLE service_role");
-      await transaction.unsafe("SET LOCAL statement_timeout = '5000ms'");
-      await transaction.unsafe(query, parameters);
+    await withinDeadline(async assertActive => {
+      const database = await connectDatabase(databaseUrl);
+      assertActive();
+      await database.begin(async transaction => {
+        assertActive();
+        await transaction.unsafe("SET LOCAL ROLE service_role");
+        assertActive();
+        await transaction.unsafe("SET LOCAL statement_timeout = '5000ms'");
+        assertActive();
+        await transaction.unsafe(query, parameters);
+        assertActive();
+      });
     });
   };
 }
@@ -47,14 +70,23 @@ export function createPostgresMeteringSnapshot(readEnv: (name: string) => string
   return async (token: string): Promise<unknown> => {
     const databaseUrl = readEnv("SUPABASE_DB_URL");
     if (!databaseUrl) throw new Error("api_metering_database_missing");
-    const database = await connectDatabase(databaseUrl);
-    return database.begin(async transaction => {
-      await transaction.unsafe("SET TRANSACTION READ ONLY");
-      await transaction.unsafe("SET LOCAL ROLE anon");
-      await transaction.unsafe("SET LOCAL statement_timeout = '5000ms'");
-      await transaction.unsafe("SELECT set_config('request.headers',$1::text,true)", [JSON.stringify({ "x-wedo-metering-token": token })]);
-      const rows = await transaction.unsafe("SELECT public.api_metering_dashboard_snapshot() AS snapshot");
-      return rows[0]?.snapshot;
+    return withinDeadline(async assertActive => {
+      const database = await connectDatabase(databaseUrl);
+      assertActive();
+      return database.begin(async transaction => {
+        assertActive();
+        await transaction.unsafe("SET TRANSACTION READ ONLY");
+        assertActive();
+        await transaction.unsafe("SET LOCAL ROLE anon");
+        assertActive();
+        await transaction.unsafe("SET LOCAL statement_timeout = '5000ms'");
+        assertActive();
+        await transaction.unsafe("SELECT set_config('request.headers',$1::text,true)", [JSON.stringify({ "x-wedo-metering-token": token })]);
+        assertActive();
+        const rows = await transaction.unsafe("SELECT public.api_metering_dashboard_snapshot() AS snapshot");
+        assertActive();
+        return rows[0]?.snapshot;
+      });
     });
   };
 }
