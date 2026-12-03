@@ -356,3 +356,5 @@ serve(async (req) => {
 // Publish API metering di
 
 // meter db
+
+// static db

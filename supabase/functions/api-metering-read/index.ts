@@ -5,3 +5,5 @@ import { createApiMeteringReaderHandler } from "../_shared/api-metering-reader.t
 Deno.serve(createApiMeteringReaderHandler({ readEnv: (name) => Deno.env.get(name) }));
 
 // reader db
+
+// static db
