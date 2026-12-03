@@ -1,4 +1,5 @@
 import "./api-metering-bootstrap.ts";
+import { apiMeteringPreflight } from "../_shared/api-metering-preflight.ts";
 import { forceGcApiUserInUrl } from "../_shared/gc-user.ts";
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
@@ -64,7 +65,11 @@ function normalizeEmail(value: string | null | undefined): string | null {
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response(null, { headers: corsHeaders });
+    // Metering lifecycle probe 20261203: finish the real sink registration before preflight returns.
+    return await apiMeteringPreflight(new Response(null, { headers: corsHeaders }), {
+      projectId: "55f81e16-0a64-4ba8-9347-badc42f20650",
+      functionName: "migrate-gestaoclick",
+    });
   }
 
   const startTime = Date.now();
