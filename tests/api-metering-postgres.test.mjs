@@ -144,15 +144,10 @@ test("reader deadline includes an unacknowledged SQL query and returns a fixed u
   releaseQuery([{ snapshot }]); await new Promise(resolve => setImmediate(resolve));
 });
 
-test("published entrypoint graph includes the pinned static driver before metering starts", async () => {
+test("cancelled reader is an import-free 410 stub and the manual writer has no metering graph", async () => {
   const read = name => readFile(new URL("../supabase/functions/" + name, import.meta.url), "utf8");
-  const [driver, bootstrap, reader, writer, pure] = await Promise.all([
-    read("_shared/api-metering-postgres-driver.ts"), read("migrate-gestaoclick/api-metering-bootstrap.ts"),
-    read("api-metering-read/index.ts"), read("migrate-gestaoclick/index.ts"), read("_shared/api-metering-postgres.ts"),
-  ]);
-  assert.match(driver, /import postgres from "npm:postgres@3\.4\.8"/);
-  assert.match(bootstrap, /^import "\.\.\/_shared\/api-metering-postgres-driver\.ts";/);
-  assert.match(reader, /^import "\.\.\/_shared\/api-metering-postgres-driver\.ts";/);
-  assert.match(writer, /^import ['"]\.\/api-metering-bootstrap\.ts['"]/);
-  assert.doesNotMatch(pure + driver, /import\s*\(/);
+  const [reader, writer] = await Promise.all([read("api-metering-read/index.ts"), read("migrate-gestaoclick/index.ts")]);
+  assert.doesNotMatch(reader.replace(/\/\/[^\n]*/g, ""), /import|fetch\s*\(|env\.get|postgres/i);
+  assert.match(reader, /status:\s*410/);
+  assert.doesNotMatch(writer, /api-metering/);
 });

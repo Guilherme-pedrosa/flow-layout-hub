@@ -1,3 +1,9 @@
+> CANCELADO em03/12/2026 por decisao do usuario: WAI adormecido. O entrypoint
+> manual foi restaurado exatamente ao pre-task5903c19, sem bootstrap/medidor,
+> e o novo reader responde410 sem imports ou acesso ao banco. Nao repetir
+> probes, monitoramento, reinicio ou pausa. Helpers e schema ficaram apenas
+> para auditoria/historico; nao sao carregados pela migracao manual.
+
 # Transporte de medição do Flow
 
 O Data API deste projeto respondeu com timeout nas duas tentativas de 5 segundos,
